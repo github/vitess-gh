@@ -1,0 +1,63 @@
+# Copyright 2026 The Vitess Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Test-only linux/arm64 image with vtctld and vttablet. It does not bundle MySQL,
+# XtraBackup, or vtadmin, so it is not a substitute for vitess/lite. It is meant
+# for harnesses that run MySQL separately and start vttablet with --unmanaged,
+# such as Orchestrator's Vitess system tests.
+#
+#   docker buildx build --load --platform linux/arm64 \
+#     -f docker/lite/Dockerfile.arm64-test \
+#     --build-arg BUILD_GIT_REV=$(git rev-parse HEAD) \
+#     -t vitess-test:arm64 .
+
+FROM --platform=$BUILDPLATFORM golang:1.24.13-bookworm AS builder
+
+ARG BUILD_NUMBER
+ARG BUILD_GIT_BRANCH
+ARG BUILD_GIT_REV
+ARG BUILD_TIME
+
+WORKDIR /vt/src/vitess.io/vitess
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+
+# Cross-compile so amd64 hosts do not need emulation to build.
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    : "${BUILD_GIT_REV:?set BUILD_GIT_REV to the source commit}" \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /vt/install/bin/ \
+      -ldflags "-X 'vitess.io/vitess/go/vt/servenv.buildGitRev=${BUILD_GIT_REV}' \
+        -X 'vitess.io/vitess/go/vt/servenv.buildGitBranch=${BUILD_GIT_BRANCH}' \
+        -X 'vitess.io/vitess/go/vt/servenv.buildTime=${BUILD_TIME}' \
+        -X 'vitess.io/vitess/go/vt/servenv.jenkinsBuildNumberStr=${BUILD_NUMBER}'" \
+      ./go/cmd/vtctld ./go/cmd/vttablet
+
+FROM --platform=linux/arm64 debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -r vitess && useradd -r -g vitess vitess
+RUN mkdir -p /vt/vtdataroot /home/vitess && chown -R vitess:vitess /vt /home/vitess
+
+ENV VTROOT /vt
+ENV VTDATAROOT /vt/vtdataroot
+ENV PATH $VTROOT/bin:$PATH
+
+COPY --from=builder --chown=vitess:vitess /vt/install /vt
+COPY --from=builder /vt/src/vitess.io/vitess/LICENSE /licenses/vitess/LICENSE
+
+VOLUME /vt/vtdataroot
+USER vitess
