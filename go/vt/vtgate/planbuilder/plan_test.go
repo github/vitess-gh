@@ -72,6 +72,28 @@ func TestPlanTestSuite(t *testing.T) {
 	suite.Run(t, new(planTestSuite))
 }
 
+func TestUnionDistinctWeightStringWithNestedHorizon(t *testing.T) {
+	vschema := loadSchema(t, "vschemas/schema.json", false)
+	vw, err := vschemawrapper.NewVschemaWrapper(vtenv.NewTestEnv(), vschema, TestBuilder)
+	require.NoError(t, err)
+
+	query := "(select name, id from user where id = 1 and name = 'a' order by col limit 11)" +
+		" union (select name, id from user where id = 1 and name = 'b' order by col limit 11)" +
+		" union (select name, id from user where id = 2 and name = 'b' order by col limit 11)" +
+		" union (select name, id from user where id = 1 and name = 'c' order by col limit 11)" +
+		" union (select name, id from user where id = 2 and name = 'd' order by col limit 11)" +
+		" union (select name, id from user where id = 2 and name = 'e' order by col limit 11)" +
+		" union (select name, id from user where id = 3 and name = 'f' order by col limit 11)"
+	plan, err := TestBuilder(query, vw, "user")
+	require.NoError(t, err)
+	distinct, ok := plan.Instructions.(*engine.Distinct)
+	require.True(t, ok, "expected vtgate to deduplicate the routes, got %T", plan.Instructions)
+	require.Len(t, distinct.CheckCols, 2)
+	require.NotNil(t, distinct.CheckCols[0].WsCol)
+	require.Equal(t, 2, *distinct.CheckCols[0].WsCol)
+	require.Equal(t, 2, distinct.Truncate)
+}
+
 func (s *planTestSuite) TestPlan() {
 	defer utils.EnsureNoLeaks(s.T())
 
