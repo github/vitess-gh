@@ -701,6 +701,20 @@ func addWSColumnToInput(ctx *plancontext.PlanningContext, source Operator, offse
 	case *Aggregator:
 		return true, op.AddWSColumn(ctx, offset, true)
 	case *Union:
+		// A Horizon over a UNION cannot append to its SELECT list. Check
+		// before pushing into any arm so the derived fallback sees the
+		// original column layout.
+		err := Visit(op, func(input Operator) error {
+			if h, ok := input.(*Horizon); ok {
+				if _, ok := h.Query.(*sqlparser.Select); !ok {
+					return errNoNewColumns
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return false, -1
+		}
 		cloned := slice.Map(op.Sources, func(src Operator) Operator {
 			return Clone(src)
 		})
